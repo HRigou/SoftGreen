@@ -14,8 +14,7 @@ class Settings(BaseSettings):
     database_url: str = 'postgresql+psycopg://softgreen:softgreen@db:5432/softgreen'
 
     # Paths are relative to backend/ working directory in Docker
-    thinker_model_path: str = 'thinker/models/default.pt'
-    thinker_mode: str = 'heuristic_v1'
+    thinker_model_path: str = 'thinker/models/cotton-weed.onnx'
     outputs_dir: str = 'thinker/outputs'
     uploads_dir: str = 'storage/uploads'
 

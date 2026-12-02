@@ -1,4 +1,3 @@
-path: /Users/lucasrigoulet/Desktop/SoftGreen/data/yolo_dataset
 train: images/train
 val: images/val
 

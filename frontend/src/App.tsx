@@ -1,208 +1,121 @@
-import { FormEvent, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { submitSoilVideo } from './api/client';
 import type { VideoFrameMetric, VideoReportResponse } from './types';
 
-function buildPolyline(values: number[], width: number, height: number): string {
-  if (values.length === 0) {
-    return '';
-  }
-
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = Math.max(max - min, 1e-6);
-
-  return values
-    .map((value, idx) => {
-      const x = (idx / Math.max(values.length - 1, 1)) * width;
-      const y = height - ((value - min) / span) * height;
-      return `${x.toFixed(2)},${y.toFixed(2)}`;
-    })
-    .join(' ');
-}
-
-function MetricChart({ title, color, values }: { title: string; color: string; values: number[] }) {
-  const width = 460;
-  const height = 140;
-  const polyline = buildPolyline(values, width, height);
-
-  return (
-    <div className="chart">
-      <h3>{title}</h3>
-      {values.length === 0 ? (
-        <p>No values.</p>
-      ) : (
-        <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title}>
-          <polyline fill="none" stroke={color} strokeWidth="3" points={polyline} />
-        </svg>
-      )}
-    </div>
-  );
-}
-
-function formatClassesFrequency(classesFrequency: Record<string, number>): string {
-  const entries = Object.entries(classesFrequency);
-  if (entries.length === 0) {
-    return 'none';
-  }
-
-  return entries
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([name, count]) => `${name}: ${count}`)
-    .join(' | ');
-}
+const fieldLabels = { cotton: 'Coton', weed: 'Adventices' } as const;
 
 function App() {
   const [video, setVideo] = useState<File | null>(null);
-  const [frameIntervalSec, setFrameIntervalSec] = useState('1');
-  const [latitude, setLatitude] = useState('');
-  const [longitude, setLongitude] = useState('');
-  const [sampledAt, setSampledAt] = useState('');
+  const [previewUrl, setPreviewUrl] = useState('');
+  const [playbackTime, setPlaybackTime] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<VideoReportResponse | null>(null);
 
-  const previewUrl = useMemo(() => {
+  useEffect(() => {
     if (!video) {
-      return '';
-    }
-    return URL.createObjectURL(video);
-  }, [video]);
-
-  const frameMetrics: VideoFrameMetric[] = result?.frame_metrics ?? [];
-  const hydrationSeries = frameMetrics.map((point) => point.hydration_pct);
-  const richnessSeries = frameMetrics.map((point) => point.richness_score);
-
-  const onSubmit = async (event: FormEvent) => {
-    event.preventDefault();
-
-    if (!video) {
-      setError('Please select a video first.');
+      setPreviewUrl('');
       return;
     }
+    const url = URL.createObjectURL(video);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [video]);
 
+  async function analyze(file: File) {
+    setVideo(file);
+    setPlaybackTime(0);
     setLoading(true);
     setError('');
     setResult(null);
-
     try {
-      const report = await submitSoilVideo({
-        video,
-        frameIntervalSec: frameIntervalSec ? Number(frameIntervalSec) : undefined,
-        latitude: latitude ? Number(latitude) : undefined,
-        longitude: longitude ? Number(longitude) : undefined,
-        sampledAt: sampledAt || undefined
-      });
-      setResult(report);
+      setResult(await submitSoilVideo(file));
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Unknown error');
+      setError(requestError instanceof Error ? requestError.message : 'Analyse impossible.');
     } finally {
       setLoading(false);
     }
-  };
+  }
+
+  const nearestFrame = result?.frame_metrics.reduce<VideoFrameMetric | undefined>(
+    (nearest, frame) => !nearest || Math.abs(frame.timestamp_sec - playbackTime) <
+      Math.abs(nearest.timestamp_sec - playbackTime) ? frame : nearest,
+    undefined
+  );
+  const cottonBoxes = nearestFrame && Math.abs(nearestFrame.timestamp_sec - playbackTime) <= 0.4
+    ? nearestFrame.detections?.filter((box) => box.label === 'cotton') ?? []
+    : [];
 
   return (
     <main className="page">
       <section className="card">
-        <h1>SoftGreen Video Analyzer</h1>
-        <p>Upload video, extract frames, analyze each frame, and generate a trend report.</p>
-
-        <form onSubmit={onSubmit} className="form">
-          <label>
-            Soil video
-            <input
-              type="file"
-              accept="video/*"
-              onChange={(event) => setVideo(event.target.files?.[0] ?? null)}
-            />
-          </label>
-
-          <label>
-            Frame interval (seconds)
-            <input
-              type="number"
-              min="0.1"
-              step="0.1"
-              value={frameIntervalSec}
-              onChange={(event) => setFrameIntervalSec(event.target.value)}
-            />
-          </label>
-
-          <label>
-            Latitude (optional)
-            <input type="number" step="0.000001" value={latitude} onChange={(event) => setLatitude(event.target.value)} />
-          </label>
-
-          <label>
-            Longitude (optional)
-            <input type="number" step="0.000001" value={longitude} onChange={(event) => setLongitude(event.target.value)} />
-          </label>
-
-          <label>
-            Sampling date (optional)
-            <input type="date" value={sampledAt} onChange={(event) => setSampledAt(event.target.value)} />
-          </label>
-
-          <button type="submit" disabled={loading}>
-            {loading ? 'Analyzing video...' : 'Generate report'}
-          </button>
-        </form>
-
-        {error ? <p className="error">{error}</p> : null}
+        <h1>SoftGreen</h1>
+        <label>
+          Vidéo de champ
+          <input type="file" accept="video/*" disabled={loading} onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = '';
+            if (file) void analyze(file);
+          }} />
+        </label>
+        {loading && <p role="status">Analyse de la vidéo en cours…</p>}
+        {error && <p className="error" role="alert">{error}</p>}
       </section>
 
-      <section className="card preview">
-        <h2>Video preview</h2>
-        {previewUrl ? <video controls src={previewUrl} /> : <p>No video selected</p>}
-      </section>
+      {previewUrl && (
+        <section className="card preview">
+          <h2>Aperçu</h2>
+          <div className="video-overlay">
+            <video key={previewUrl} controls playsInline preload="metadata" src={previewUrl}
+              onTimeUpdate={(event) => setPlaybackTime(event.currentTarget.currentTime)}
+              onSeeking={(event) => setPlaybackTime(event.currentTarget.currentTime)} />
+            {cottonBoxes.map((box, index) => (
+              <div className="cotton-box" key={index} style={{
+                left: `${box.x * 100}%`,
+                top: `${box.y * 100}%`,
+                width: `${box.width * 100}%`,
+                height: `${box.height * 100}%`
+              }}>
+                <span>Coton · {Math.round(box.confidence * 100)} %</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
-      <section className="card results">
-        <h2>Report</h2>
-        {!result ? <p>No report generated yet.</p> : null}
-        {result ? (
-          <>
-            <p>
-              Video: <strong>{result.video_name}</strong>
-            </p>
-            <p>
-              Duration: {result.duration_sec.toFixed(2)}s | FPS: {result.fps.toFixed(2)} | Frames analyzed: {result.frames_analyzed}
-            </p>
-            <p>
-              Hydration avg/min/max: {result.hydration_avg.toFixed(1)} / {result.hydration_min.toFixed(1)} / {result.hydration_max.toFixed(1)}
-            </p>
-            <p>
-              Richness avg/min/max: {result.richness_avg.toFixed(1)} / {result.richness_min.toFixed(1)} / {result.richness_max.toFixed(1)}
-            </p>
-            <p>
-              Hydration trend: <strong>{result.hydration_trend}</strong> | Richness trend: <strong>{result.richness_trend}</strong>
-            </p>
-            <p>Classes frequency: {formatClassesFrequency(result.classes_frequency)}</p>
-            <p className="warn">{result.warning}</p>
-
-            <div className="charts-grid">
-              <MetricChart title="Hydration trend" color="#0f766e" values={hydrationSeries} />
-              <MetricChart title="Richness trend" color="#7c3aed" values={richnessSeries} />
-            </div>
-
-            {result.preview_visual_urls.length > 0 ? (
-              <>
-                <h3>Analyzed frame previews</h3>
-                <div className="preview-grid">
-                  {result.preview_visual_urls.map((url) => (
-                    <img key={url} src={url} alt="Analyzed frame" />
-                  ))}
-                </div>
-              </>
-            ) : null}
-
-            <h3>Notes</h3>
+      {result && (
+        <section className="card results">
+          <h2>Rapport de détection</h2>
+          <p><strong>{result.video_name}</strong></p>
+          <p>{result.frames_analyzed} images analysées · {result.duration_sec.toFixed(1)} s de vidéo</p>
+          {result.notes.some((note) => note.includes('yolov8_onnx')) && (
             <ul>
-              {result.notes.map((note) => (
-                <li key={note}>{note}</li>
-              ))}
+              {Object.entries(fieldLabels).map(([id, label]) => {
+                const count = result.classes_frequency[id] ?? 0;
+                const first = result.frame_metrics.find((frame) => frame.classes_detected.includes(id));
+                return (
+                  <li key={id}>
+                    <strong>{label}</strong> · {count > 0
+                      ? `détection sur ${count}/${result.frames_analyzed} images${first ? `, première observation à ${first.timestamp_sec.toFixed(1)} s` : ''}`
+                      : 'aucune détection dans les images analysées'}
+                  </li>
+                );
+              })}
             </ul>
-          </>
-        ) : null}
-      </section>
+          )}
+          <p className="warn">{result.warning}</p>
+          {result.preview_visual_urls.length > 0 && (
+            <>
+              <h3>Images analysées</h3>
+              <div className="preview-grid">
+                {result.preview_visual_urls.map((url) => (
+                  <img key={url} src={url} alt="Image extraite avec résultat de l’analyse" />
+                ))}
+              </div>
+            </>
+          )}
+        </section>
+      )}
     </main>
   );
 }

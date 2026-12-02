@@ -11,6 +11,7 @@ __pycache__/
 .mypy_cache/
 
 # ML training outputs
+data/yolo_grouped/
 runs/
 *.cache
 

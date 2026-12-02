@@ -10,6 +10,11 @@ services:
       - pgdata:/var/lib/postgresql/data
     ports:
       - "5432:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "softgreen", "-d", "softgreen"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
 
   backend:
     build:
@@ -18,17 +23,18 @@ services:
     environment:
       APP_ENV: dev
       DATABASE_URL: postgresql+psycopg://softgreen:softgreen@db:5432/softgreen
-      THINKER_MODEL_PATH: thinker/models/default.pt
-      THINKER_MODE: heuristic_v1
+      THINKER_MODEL_PATH: thinker/models/cotton-weed.onnx
       OUTPUTS_DIR: thinker/outputs
       UPLOADS_DIR: storage/uploads
     volumes:
       - ./backend/thinker/outputs:/app/thinker/outputs
+      - ./backend/thinker/models:/app/thinker/models:ro
       - ./backend/storage/uploads:/app/storage/uploads
     ports:
       - "8000:8000"
     depends_on:
-      - db
+      db:
+        condition: service_healthy
 
   frontend:
     build:

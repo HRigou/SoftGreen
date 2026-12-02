@@ -32,12 +32,22 @@ class PredictionListItem(BaseModel):
     output_visual_url: str
 
 
+class VideoDetection(BaseModel):
+    label: str
+    confidence: float
+    x: float
+    y: float
+    width: float
+    height: float
+
+
 class VideoFrameMetric(BaseModel):
     frame_index: int
     timestamp_sec: float
     hydration_pct: float
     richness_score: float
     classes_detected: list[str]
+    detections: list[VideoDetection] = Field(default_factory=list)
 
 
 class VideoReportResponse(BaseModel):

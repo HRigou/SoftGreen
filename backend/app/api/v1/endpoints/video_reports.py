@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import date
+from math import isfinite
 from pathlib import Path
+from shutil import copyfileobj
 from uuid import uuid4
 
 import cv2
@@ -34,15 +36,19 @@ def _compute_trend(values: list[float]) -> str:
 
 
 @router.post('', response_model=VideoReportResponse)
-async def create_video_report(
+def create_video_report(
     video: UploadFile = File(...),
-    frameIntervalSec: float = Form(default=1.0),
+    frameIntervalSec: float | None = Form(default=None),
+    maxFrames: int = Form(default=90),
     latitude: float | None = Form(default=None),
     longitude: float | None = Form(default=None),
     sampledAt: date | None = Form(default=None),
 ) -> VideoReportResponse:
-    if frameIntervalSec <= 0:
+    if frameIntervalSec is not None and (not isfinite(frameIntervalSec) or frameIntervalSec <= 0):
         raise HTTPException(status_code=400, detail='frameIntervalSec must be > 0')
+
+    if maxFrames < 1 or maxFrames > 1000:
+        raise HTTPException(status_code=400, detail='maxFrames must be between 1 and 1000')
 
     if latitude is not None and (latitude < -90 or latitude > 90):
         raise HTTPException(status_code=400, detail='latitude must be between -90 and 90')
@@ -54,8 +60,8 @@ async def create_video_report(
     temp_name = f'video_{uuid4().hex}{suffix}'
     temp_path = Path(settings.uploads_dir) / temp_name
 
-    content = await video.read()
-    temp_path.write_bytes(content)
+    with temp_path.open('wb') as output_file:
+        copyfileobj(video.file, output_file, length=1024 * 1024)
 
     cap = cv2.VideoCapture(str(temp_path))
     if not cap.isOpened():
@@ -63,15 +69,17 @@ async def create_video_report(
         raise HTTPException(status_code=400, detail='Unable to open video file')
 
     fps = float(cap.get(cv2.CAP_PROP_FPS))
-    if fps <= 0:
+    if not isfinite(fps) or fps <= 0:
         fps = 25.0
 
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    reported_frames = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+    total_frames = max(0, int(reported_frames)) if isfinite(reported_frames) else 0
     duration_sec = float(total_frames / fps) if total_frames > 0 else 0.0
 
-    step = max(1, int(round(fps * frameIntervalSec)))
+    automatic = frameIntervalSec is None
+    requested_interval = frameIntervalSec if frameIntervalSec is not None else 0.75
+    step = max(1, round(fps * requested_interval))
 
-    frame_index = 0
     frame_metrics: list[VideoFrameMetric] = []
     hydration_values: list[float] = []
     richness_values: list[float] = []
@@ -79,41 +87,62 @@ async def create_video_report(
     preview_visual_urls: list[str] = []
 
     try:
-        while True:
+        if total_frames > 0:
+            count = min(maxFrames, 1 + (total_frames - 1) // step)
+            if automatic:
+                count = min(maxFrames, total_frames, 1 + int(duration_sec / requested_interval))
+                frame_indexes = np.linspace(0, total_frames - 1, count, dtype=int).tolist() if count > 1 else [0]
+            else:
+                frame_indexes = range(0, total_frames, step)[:count]
+            frame_iterable = frame_indexes
+            preview_indexes = {frame_indexes[0], frame_indexes[count // 2], frame_indexes[-1]}
+        else:
+            frame_iterable = range(0, maxFrames * step, step)
+            preview_indexes = set(range(0, 3 * step, step))
+
+        next_index = 0
+
+        for frame_index in frame_iterable:
+            if total_frames > 0 and frame_index != next_index and cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index):
+                next_index = frame_index
+            while next_index < frame_index and cap.grab():
+                next_index += 1
+            if next_index != frame_index:
+                break
+
             ret, frame = cap.read()
             if not ret:
                 break
+            next_index += 1
 
-            if frame_index % step == 0:
-                save_preview = len(preview_visual_urls) < 3
-                analysis = inference_service.analyze_frame(
-                    frame,
-                    save_visual=save_preview,
-                    visual_prefix='video_frame',
+            save_preview = frame_index in preview_indexes
+            analysis = inference_service.analyze_frame(
+                frame,
+                save_visual=save_preview,
+                visual_prefix='video_frame',
+            )
+
+            if save_preview and analysis['output_visual_name']:
+                preview_visual_urls.append(f"/outputs/{analysis['output_visual_name']}")
+
+            hydration = float(analysis['soil_hydration_pct_estimate'])
+            richness = float(analysis['soil_richness_score_estimate'])
+            classes_detected = analysis['classes_detected']
+
+            hydration_values.append(hydration)
+            richness_values.append(richness)
+            class_counter.update(classes_detected)
+
+            frame_metrics.append(
+                VideoFrameMetric(
+                    frame_index=frame_index,
+                    timestamp_sec=round(frame_index / fps, 3),
+                    hydration_pct=round(hydration, 4),
+                    richness_score=round(richness, 4),
+                    classes_detected=classes_detected,
+                    detections=analysis['detections'],
                 )
-
-                if save_preview and analysis['output_visual_name']:
-                    preview_visual_urls.append(f"/outputs/{analysis['output_visual_name']}")
-
-                hydration = float(analysis['soil_hydration_pct_estimate'])
-                richness = float(analysis['soil_richness_score_estimate'])
-                classes_detected = analysis['classes_detected']
-
-                hydration_values.append(hydration)
-                richness_values.append(richness)
-                class_counter.update(classes_detected)
-
-                frame_metrics.append(
-                    VideoFrameMetric(
-                        frame_index=frame_index,
-                        timestamp_sec=round(frame_index / fps, 3),
-                        hydration_pct=round(hydration, 4),
-                        richness_score=round(richness, 4),
-                        classes_detected=classes_detected,
-                    )
-                )
-
-            frame_index += 1
+            )
     finally:
         cap.release()
         temp_path.unlink(missing_ok=True)
@@ -121,8 +150,13 @@ async def create_video_report(
     if not frame_metrics:
         raise HTTPException(status_code=400, detail='No frame could be analyzed from this video')
 
+    effective_interval = (
+        (frame_metrics[-1].frame_index - frame_metrics[0].frame_index) / (len(frame_metrics) - 1) / fps
+        if len(frame_metrics) > 1 else step / fps
+    )
     notes = [
-        f'Analyzed 1 frame every {frameIntervalSec:.2f}s.',
+        f'Thinker mode: {inference_service.mode}.',
+        f'Analyzed {len(frame_metrics)} sampled frames.',
         'Hydration/richness are visual proxies and not laboratory soil measurements.',
     ]
 
@@ -139,7 +173,7 @@ async def create_video_report(
         video_name=video.filename or temp_name,
         fps=round(fps, 4),
         duration_sec=round(duration_sec, 3),
-        frame_interval_sec=frameIntervalSec,
+        frame_interval_sec=round(effective_interval, 3),
         frames_analyzed=len(frame_metrics),
         hydration_avg=round(hydration_avg, 4),
         hydration_min=round(float(np.min(hydration_values)), 4),
@@ -152,6 +186,10 @@ async def create_video_report(
         classes_frequency=dict(sorted(class_counter.items())),
         preview_visual_urls=preview_visual_urls,
         frame_metrics=frame_metrics,
-        warning='Video report uses visual proxy indicators; validate with sensor/lab data.',
+        warning=(
+            'Le modèle recherche le coton et les adventices. La nature du champ et les autres éléments ne sont pas vérifiés.'
+            if inference_service.mode == 'yolov8_onnx'
+            else 'Modèle YOLO absent. Le rapport utilise une estimation par couleur.'
+        ),
         notes=notes,
     )

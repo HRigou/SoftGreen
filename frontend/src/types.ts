@@ -9,12 +9,22 @@ export type PredictionResponse = {
   warning: string;
 };
 
+export type VideoDetection = {
+  label: string;
+  confidence: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
 export type VideoFrameMetric = {
   frame_index: number;
   timestamp_sec: number;
   hydration_pct: number;
   richness_score: number;
   classes_detected: string[];
+  detections?: VideoDetection[];
 };
 
 export type VideoReportResponse = {
